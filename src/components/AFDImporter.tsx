@@ -1,18 +1,33 @@
-import React, { useState, useRef } from "react";
-import { Upload, FileText, CheckCircle2, AlertTriangle, Play, HelpCircle } from "lucide-react";
+import React, { useState, useRef, useEffect } from "react";
+import { Upload, FileText, CheckCircle2, AlertTriangle, Play, HelpCircle, MapPin } from "lucide-react";
 
 interface AFDImporterProps {
   onImportSuccess: () => void;
+  token: string;
 }
 
-export default function AFDImporter({ onImportSuccess }: AFDImporterProps) {
+export default function AFDImporter({ onImportSuccess, token }: AFDImporterProps) {
   const [dragActive, setDragActive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<any | null>(null);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [location, setLocation] = useState("Prefeitura");
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Initialize start and end dates to current month automatically (Request 1)
+  useEffect(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const firstDay = new Date(y, m, 1);
+    const lastDay = new Date(y, m + 1, 0);
+
+    const pad = (n: number) => String(n).padStart(2, "0");
+    setStartDate(`${y}-${pad(m + 1)}-01`);
+    setEndDate(`${y}-${pad(m + 1)}-${pad(lastDay.getDate())}`);
+  }, []);
 
   // High-fidelity Brazilian Portarias 1510 & 671 compliant template generator for instant testing!
   const generateSampleAFD = () => {
@@ -40,6 +55,11 @@ export default function AFDImporter({ onImportSuccess }: AFDImporterProps) {
   };
 
   const handleImportText = async (text: string) => {
+    if (!startDate || !endDate) {
+      setError("O período de importação (Data Início e Fim) é obrigatório por lei.");
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setResult(null);
@@ -47,11 +67,15 @@ export default function AFDImporter({ onImportSuccess }: AFDImporterProps) {
     try {
       const response = await fetch("/api/upload", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { 
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`
+        },
         body: JSON.stringify({ 
           fileContent: text,
           startDate: startDate || undefined,
-          endDate: endDate || undefined
+          endDate: endDate || undefined,
+          location: location
         }),
       });
 
@@ -122,7 +146,7 @@ export default function AFDImporter({ onImportSuccess }: AFDImporterProps) {
             Importação de Arquivo AFD
           </h2>
           <p className="text-xs text-slate-500">
-            Suporta os padrões de layout das Portarias 1510/2009 (PIS) e 671/2021 (CPF) do MTE.
+            Selecione o local, defina o período de batidas e faça o envio do arquivo do relógio.
           </p>
         </div>
 
@@ -137,15 +161,36 @@ export default function AFDImporter({ onImportSuccess }: AFDImporterProps) {
         </button>
       </div>
 
-      {/* Date Range Filters for Import */}
-      <div className="bg-slate-50 border border-slate-100 rounded-xl p-4 mb-5 flex flex-col sm:flex-row items-end gap-4" id="afd-date-filters">
+      {/* Date Range Filters and Location Select */}
+      <div className="bg-slate-50 border border-slate-100 rounded-xl p-4 mb-5 flex flex-col md:flex-row items-end gap-4" id="afd-date-filters">
         <div className="flex-1 w-full min-w-0">
           <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">
-            Período das Batidas: Início (Opcional)
+            Local de Importação (UBS, Prefeitura, etc.) *
+          </label>
+          <div className="relative">
+            <select
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              className="w-full text-xs font-semibold px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-700 outline-hidden focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all cursor-pointer"
+              id="afd-import-location"
+            >
+              <option value="Prefeitura">Prefeitura</option>
+              <option value="UBS">UBS</option>
+              <option value="Pronto Atendimento">Pronto Atendimento</option>
+              <option value="CRAS">CRAS</option>
+              <option value="Outros">Outros</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex-1 w-full min-w-0">
+          <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">
+            Período das Batidas: Início (Obrigatório) *
           </label>
           <div className="relative">
             <input
               type="date"
+              required
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
               className="w-full text-xs font-medium px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-700 outline-hidden focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all cursor-pointer"
@@ -156,11 +201,12 @@ export default function AFDImporter({ onImportSuccess }: AFDImporterProps) {
 
         <div className="flex-1 w-full min-w-0">
           <label className="block text-[10px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">
-            Período das Batidas: Fim (Opcional)
+            Período das Batidas: Fim (Obrigatório) *
           </label>
           <div className="relative">
             <input
               type="date"
+              required
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
               className="w-full text-xs font-medium px-3 py-2 bg-white border border-slate-200 rounded-lg text-slate-700 outline-hidden focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all cursor-pointer"
@@ -168,20 +214,6 @@ export default function AFDImporter({ onImportSuccess }: AFDImporterProps) {
             />
           </div>
         </div>
-
-        {(startDate || endDate) && (
-          <button
-            type="button"
-            onClick={() => {
-              setStartDate("");
-              setEndDate("");
-            }}
-            className="text-xs px-3 py-2 text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg font-medium transition-colors cursor-pointer shrink-0 w-full sm:w-auto"
-            id="afd-import-clear-dates"
-          >
-            Limpar Período
-          </button>
-        )}
       </div>
 
       <div

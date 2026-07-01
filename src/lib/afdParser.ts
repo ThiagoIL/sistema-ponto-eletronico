@@ -78,17 +78,19 @@ export function parseAFD(content: string): AFDParseResult {
         result.company = { cnpj, corporateName };
         result.summary.hasHeader = true;
       }
-    } else if (recordType === "3") {
-      // CLOCK PUNCH RECORD (Tipo 3)
+    } else if (recordType === "3" || recordType === "7") {
+      // CLOCK PUNCH RECORD (Tipo 3 - REP-C, Tipo 7 - REP-A/REP-P)
       // Date: positions 11-18 (index 10 to 18) -> DDMMYYYY
       const dateStr = line.substring(10, 18);
       // Time: positions 19-22 (index 18 to 22) -> HHMM
       const timeStr = line.substring(18, 22);
 
-      // PIS or CPF of Employee: positions 23-34 (index 22 to 34)
-      // Standard 1510/2009 PIS has 12 chars.
-      // Portaria 671/2021 can use CPF (11 chars) in positions 23-33, or standard PIS.
-      const rawIdentification = line.substring(22, 34).trim();
+      // PIS or CPF of Employee:
+      // - Standard Tipo 3 uses positions 23-34 (12 chars) which can be PIS (12 chars) or CPF (11 chars)
+      // - Standard Tipo 7 uses positions 23-33 (11 chars) which is CPF (11 chars)
+      const rawIdentification = recordType === "3" 
+        ? line.substring(22, 34).trim()
+        : line.substring(22, 33).trim();
 
       if (dateStr.length === 8 && timeStr.length === 4 && rawIdentification) {
         const day = parseInt(dateStr.substring(0, 2), 10);
@@ -97,26 +99,30 @@ export function parseAFD(content: string): AFDParseResult {
         const hour = parseInt(timeStr.substring(0, 2), 10);
         const minute = parseInt(timeStr.substring(2, 4), 10);
 
-        const punchTime = new Date(year, month, day, hour, minute, 0);
+        if (!isNaN(day) && !isNaN(month) && !isNaN(year) && !isNaN(hour) && !isNaN(minute)) {
+          const punchTime = new Date(year, month, day, hour, minute, 0);
 
-        // Standardize identification (trim leading zeros if it is a CPF, etc.)
-        let identification = rawIdentification;
-        // If 12 chars starting with '0', and remaining is 11, it could be CPF padded
-        if (identification.length === 12 && identification.startsWith("0")) {
-          const testCpf = identification.substring(1);
-          // Standard check: is it likely a CPF or PIS
-          if (/^\d{11}$/.test(testCpf)) {
-            identification = testCpf;
+          if (!isNaN(punchTime.getTime())) {
+            // Standardize identification (trim leading zeros if it is a CPF, etc.)
+            let identification = rawIdentification;
+            // If 12 chars starting with '0', and remaining is 11, it could be CPF padded
+            if (identification.length === 12 && identification.startsWith("0")) {
+              const testCpf = identification.substring(1);
+              // Standard check: is it likely a CPF or PIS
+              if (/^\d{11}$/.test(testCpf)) {
+                identification = testCpf;
+              }
+            }
+
+            result.punches.push({
+              identification,
+              punchTime,
+              lineNumber,
+              sourceType: "original",
+            });
+            result.summary.parsedPunches++;
           }
         }
-
-        result.punches.push({
-          identification,
-          punchTime,
-          lineNumber,
-          sourceType: "original",
-        });
-        result.summary.parsedPunches++;
       }
     } else if (recordType === "5") {
       // EMPLOYEE REGISTRATION RECORD (Tipo 5)

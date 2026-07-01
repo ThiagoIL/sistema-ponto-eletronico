@@ -1,8 +1,59 @@
 import express from "express";
 import path from "path";
+import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
 import { prisma } from "./src/lib/db.js";
 import { parseAFD } from "./src/lib/afdParser.js";
+
+const JWT_SECRET = process.env.JWT_SECRET || "sua_chave_secreta_aqui";
+
+// Secure token helpers using built-in crypto (self-contained JWT-like structure)
+function generateToken(payload: any): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto.createHmac("sha256", JWT_SECRET).update(`${header}.${data}`).digest("base64url");
+  return `${header}.${data}.${signature}`;
+}
+
+function verifyToken(token: string): any | null {
+  try {
+    const [header, data, signature] = token.split(".");
+    if (!header || !data || !signature) return null;
+    const expectedSig = crypto.createHmac("sha256", JWT_SECRET).update(`${header}.${data}`).digest("base64url");
+    if (signature !== expectedSig) return null;
+    return JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Auth Middleware to protect API routes
+interface AuthenticatedRequest extends express.Request {
+  user?: {
+    id: number;
+    name: string;
+    email: string;
+    role: "adm_master" | "adm_normal" | "colaborador";
+    employeeId?: number | null;
+  };
+}
+
+const authenticateToken = (req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) => {
+  const authHeader = req.headers["authorization"];
+  const token = authHeader && authHeader.split(" ")[1];
+
+  if (!token) {
+    return res.status(401).json({ error: "Acesso negado. Token não fornecido." });
+  }
+
+  const decoded = verifyToken(token);
+  if (!decoded) {
+    return res.status(403).json({ error: "Sessão inválida ou expirada." });
+  }
+
+  req.user = decoded;
+  next();
+};
 
 async function startServer() {
   const app = express();
@@ -12,11 +63,215 @@ async function startServer() {
   app.use(express.json({ limit: "50mb" }));
 
   // ==========================================
-  // API ROUTES
+  // AUTHENTICATION API ROUTES
   // ==========================================
 
+  app.post("/api/auth/login", async (req, res) => {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({ error: "E-mail e senha são obrigatórios." });
+    }
+
+    try {
+      // Find user. Can login by email directly
+      let user = await prisma.user.findUnique({
+        where: { email: email.trim().toLowerCase() },
+      });
+
+      // Also support login by matching employee CPF if they are a colaborador
+      if (!user) {
+        // Try to match a colaborador email / CPF
+        const cleaned = email.trim().replace(/\D/g, "");
+        if (cleaned.length === 11) {
+          // It's a CPF, let's find the Employee first
+          const emp = await prisma.employee.findUnique({ where: { cpf: cleaned } });
+          if (emp) {
+            // Find user linked to this employee
+            const users = await prisma.user.findMany();
+            user = users.find((u: any) => u.employeeId === emp.id) || null;
+          }
+        }
+      }
+
+      if (!user) {
+        return res.status(401).json({ error: "Usuário ou senha inválidos." });
+      }
+
+      // Hash check
+      const inputHashed = crypto.createHash("sha256").update(password).digest("hex");
+      if (user.password !== inputHashed && user.password !== password) { // Support simple check during fallback debug
+        return res.status(401).json({ error: "Usuário ou senha inválidos." });
+      }
+
+      // Generate session token
+      const tokenPayload = {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        employeeId: user.employeeId,
+      };
+
+      const token = generateToken(tokenPayload);
+
+      res.json({
+        success: true,
+        token,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          employeeId: user.employeeId,
+        },
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: "Erro no servidor durante login: " + error.message });
+    }
+  });
+
+  app.get("/api/auth/me", authenticateToken, (req: AuthenticatedRequest, res) => {
+    res.json({ user: req.user });
+  });
+
+  // ==========================================
+  // USER MANAGEMENT API ROUTES
+  // ==========================================
+
+  app.get("/api/users", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== "adm_master" && req.user?.role !== "adm_normal") {
+      return res.status(403).json({ error: "Acesso não autorizado." });
+    }
+    try {
+      const users = await prisma.user.findMany();
+      const safeUsers = users.map((u: any) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        employeeId: u.employeeId,
+        createdAt: u.createdAt,
+      }));
+      res.json(safeUsers);
+    } catch (error: any) {
+      res.status(500).json({ error: "Erro ao buscar usuários: " + error.message });
+    }
+  });
+
+  app.post("/api/users", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== "adm_master") {
+      return res.status(403).json({ error: "Apenas Administradores Master podem cadastrar usuários do sistema." });
+    }
+    const { name, email, password, role, employeeId } = req.body;
+    if (!name || !email || !password || !role) {
+      return res.status(400).json({ error: "Todos os campos obrigatórios devem ser preenchidos." });
+    }
+    try {
+      const existing = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+      if (existing) {
+        return res.status(400).json({ error: "Este e-mail já está cadastrado." });
+      }
+
+      const hashedPassword = crypto.createHash("sha256").update(password).digest("hex");
+
+      const newUser = await prisma.user.create({
+        data: {
+          name,
+          email: email.trim().toLowerCase(),
+          password: hashedPassword,
+          role,
+          employeeId: employeeId ? parseInt(employeeId, 10) : null,
+        },
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          action: "CREATE_USER",
+          entity: "User",
+          entityId: newUser.id,
+          description: `Novo usuário do sistema criado: ${newUser.name} (${newUser.role})`,
+          user: req.user.name,
+        },
+      });
+
+      res.status(201).json({ success: true, user: { id: newUser.id, name: newUser.name, email: newUser.email, role: newUser.role } });
+    } catch (error: any) {
+      res.status(500).json({ error: "Erro ao criar usuário: " + error.message });
+    }
+  });
+
+  app.put("/api/users/:id", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== "adm_master") {
+      return res.status(403).json({ error: "Apenas Administradores Master podem alterar usuários do sistema." });
+    }
+    const id = parseInt(req.params.id, 10);
+    const { name, email, password, role, employeeId } = req.body;
+    if (isNaN(id)) return res.status(400).json({ error: "ID de usuário inválido." });
+
+    try {
+      const updateData: any = {};
+      if (name !== undefined) updateData.name = name;
+      if (email !== undefined) updateData.email = email.trim().toLowerCase();
+      if (password) {
+        updateData.password = crypto.createHash("sha256").update(password).digest("hex");
+      }
+      if (role !== undefined) updateData.role = role;
+      if (employeeId !== undefined) updateData.employeeId = employeeId ? parseInt(employeeId, 10) : null;
+
+      const updatedUser = await prisma.user.update({
+        where: { id },
+        data: updateData,
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          action: "UPDATE_USER",
+          entity: "User",
+          entityId: id,
+          description: `Usuário do sistema atualizado: ${updatedUser.name} (${updatedUser.role})`,
+          user: req.user.name,
+        },
+      });
+
+      res.json({ success: true, user: { id: updatedUser.id, name: updatedUser.name, email: updatedUser.email, role: updatedUser.role } });
+    } catch (error: any) {
+      res.status(500).json({ error: "Erro ao atualizar usuário: " + error.message });
+    }
+  });
+
+  app.delete("/api/users/:id", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== "adm_master") {
+      return res.status(403).json({ error: "Apenas Administradores Master podem excluir usuários do sistema." });
+    }
+    const id = parseInt(req.params.id, 10);
+    if (isNaN(id)) return res.status(400).json({ error: "ID de usuário inválido." });
+
+    if (id === req.user.id) {
+      return res.status(400).json({ error: "Você não pode excluir a sua própria conta." });
+    }
+
+    try {
+      const deletedUser = await prisma.user.delete({ where: { id } });
+
+      await prisma.auditLog.create({
+        data: {
+          action: "DELETE_USER",
+          entity: "User",
+          entityId: id,
+          description: `Usuário do sistema excluído: ${deletedUser.name} (${deletedUser.role})`,
+          user: req.user.name,
+        },
+      });
+
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(500).json({ error: "Erro ao excluir usuário: " + error.message });
+    }
+  });
+
   // Dashboard Overview Stats
-  app.get("/api/stats", async (req, res) => {
+  app.get("/api/stats", authenticateToken, async (req, res) => {
     try {
       const totalEmployees = await prisma.employee.count();
       const totalPunches = await prisma.timePunch.count();
@@ -32,6 +287,14 @@ async function startServer() {
         orderBy: { timestamp: "desc" },
       });
 
+      // Calculate location-wise breakdown
+      const employees = await prisma.employee.findMany();
+      const locationStats: Record<string, number> = {};
+      for (const e of employees) {
+        const loc = e.location || "Não Informado";
+        locationStats[loc] = (locationStats[loc] || 0) + 1;
+      }
+
       res.json({
         totalEmployees,
         totalPunches,
@@ -39,6 +302,7 @@ async function startServer() {
         manualPunches,
         totalCompanies,
         latestAudits,
+        locationStats,
       });
     } catch (error: any) {
       res.status(500).json({ error: "Erro ao buscar estatísticas: " + error.message });
@@ -46,11 +310,33 @@ async function startServer() {
   });
 
   // Upload and parse AFD file
-  app.post("/api/upload", async (req, res) => {
-    const { fileContent, startDate, endDate } = req.body;
+  app.post("/api/upload", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    let { fileContent, startDate, endDate, location } = req.body;
 
     if (!fileContent) {
       return res.status(400).json({ error: "Conteúdo do arquivo não fornecido." });
+    }
+
+    if (!location) {
+      location = "Prefeitura";
+    }
+
+    // Force mandatory date range of current month if not provided (Request 1)
+    if (!startDate || !endDate) {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = now.getMonth();
+      const firstDay = new Date(y, m, 1);
+      const lastDay = new Date(y, m + 1, 0);
+
+      // Format YYYY-MM-DD
+      const pad = (n: number) => String(n).padStart(2, "0");
+      if (!startDate) {
+        startDate = `${y}-${pad(m + 1)}-01`;
+      }
+      if (!endDate) {
+        endDate = `${y}-${pad(m + 1)}-${pad(lastDay.getDate())}`;
+      }
     }
 
     try {
@@ -92,6 +378,8 @@ async function startServer() {
           });
         }
 
+        const importStandard = emp.cpf ? "novo" : "antigo"; // Portaria 671 uses CPF, 1510 uses PIS
+
         if (existingEmployee) {
           await prisma.employee.update({
             where: { id: existingEmployee.id },
@@ -100,6 +388,8 @@ async function startServer() {
               registrationNumber: emp.registrationNumber || existingEmployee.registrationNumber,
               cpf: emp.cpf || existingEmployee.cpf,
               pis: emp.pis || existingEmployee.pis,
+              import_standard: importStandard,
+              location: location,
             },
           });
           employeesUpdated++;
@@ -110,6 +400,8 @@ async function startServer() {
               cpf: emp.cpf || null,
               pis: emp.pis || null,
               registrationNumber: emp.registrationNumber || null,
+              import_standard: importStandard,
+              location: location,
             },
           });
           employeesCreated++;
@@ -121,17 +413,12 @@ async function startServer() {
       let punchesSkipped = 0;
       let autoCreatedEmployees = 0;
 
-      // Filter punches by period if provided
+      // Filter punches strictly by period (Request 1 requirement)
+      const start = new Date(`${startDate}T00:00:00`);
+      const end = new Date(`${endDate}T23:59:59.999`);
+
       const filteredPunches = parseResult.punches.filter((punch) => {
-        if (startDate) {
-          const start = new Date(`${startDate}T00:00:00`);
-          if (punch.punchTime < start) return false;
-        }
-        if (endDate) {
-          const end = new Date(`${endDate}T23:59:59.999`);
-          if (punch.punchTime > end) return false;
-        }
-        return true;
+        return punch.punchTime >= start && punch.punchTime <= end;
       });
 
       for (const punch of filteredPunches) {
@@ -157,6 +444,8 @@ async function startServer() {
               cpf: isCpf ? punch.identification : null,
               pis: !isCpf ? punch.identification : null,
               registrationNumber: `Auto (Linha ${punch.lineNumber})`,
+              import_standard: isCpf ? "novo" : "antigo",
+              location: location,
             },
           });
 
@@ -168,7 +457,7 @@ async function startServer() {
               action: "CREATE_EMPLOYEE",
               entity: "Employee",
               entityId: employee.id,
-              description: `Cadastro automático gerado por batida órfã no AFD na linha ${punch.lineNumber} (Identificação: ${punch.identification}).`,
+              description: `Cadastro automático gerado por batida órfã no AFD na linha ${punch.lineNumber} (Identificação: ${punch.identification}) para local ${location}.`,
               user: "Sistema (AFD Parser)",
             },
           });
@@ -190,6 +479,7 @@ async function startServer() {
               punchTime: punch.punchTime,
               source_type: "original",
               afdLineNumber: punch.lineNumber,
+              location: location,
             },
           });
           punchesInserted++;
@@ -199,14 +489,13 @@ async function startServer() {
       }
 
       // 5. Create System Audit Log
-      const filterInfo = (startDate || endDate) ? ` (Filtro Período: ${startDate || "Início"} até ${endDate || "Fim"})` : "";
-      const auditDescription = `Processamento de arquivo AFD concluído${filterInfo}. Batidas importadas: ${punchesInserted}, Duplicatas ignoradas: ${punchesSkipped}, Funcionários criados: ${employeesCreated} (e ${autoCreatedEmployees} órfãos), Funcionários atualizados: ${employeesUpdated}.`;
+      const auditDescription = `Processamento de arquivo AFD para ${location} concluído (Filtro Período: ${startDate} até ${endDate}). Batidas importadas: ${punchesInserted}, Duplicatas ignoradas: ${punchesSkipped}, Funcionários criados: ${employeesCreated} (${autoCreatedEmployees} órfãos), Funcionários atualizados: ${employeesUpdated}.`;
       await prisma.auditLog.create({
         data: {
           action: "IMPORT_AFD",
           entity: "Company",
           description: auditDescription,
-          user: "Administrador",
+          user: req.user?.name || "Administrador",
         },
       });
 
@@ -220,6 +509,7 @@ async function startServer() {
           autoCreatedEmployees,
           punchesInserted,
           punchesSkipped,
+          location,
         },
       });
     } catch (error: any) {
@@ -228,22 +518,40 @@ async function startServer() {
   });
 
   // List Employees with optional search filter
-  app.get("/api/employees", async (req, res) => {
-    const { search } = req.query;
+  app.get("/api/employees", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    const { search, location } = req.query;
 
     try {
-      let whereClause = {};
+      if (req.user?.role === "colaborador") {
+        const empId = req.user.employeeId;
+        if (!empId) {
+          return res.json([]);
+        }
+        const emp = await prisma.employee.findUnique({
+          where: { id: empId },
+        });
+        if (emp) {
+          // Add a mock _count to match frontend shape
+          const pCount = await prisma.timePunch.count({ where: { employeeId: empId } });
+          (emp as any)._count = { punches: pCount };
+        }
+        return res.json(emp ? [emp] : []);
+      }
+
+      let whereClause: any = {};
 
       if (search) {
         const queryStr = String(search).trim();
-        whereClause = {
-          OR: [
-            { name: { contains: queryStr } },
-            { cpf: { contains: queryStr } },
-            { pis: { contains: queryStr } },
-            { registrationNumber: { contains: queryStr } },
-          ],
-        };
+        whereClause.OR = [
+          { name: { contains: queryStr } },
+          { cpf: { contains: queryStr } },
+          { pis: { contains: queryStr } },
+          { registrationNumber: { contains: queryStr } },
+        ];
+      }
+
+      if (location) {
+        whereClause.location = String(location);
       }
 
       const employees = await prisma.employee.findMany({
@@ -263,12 +571,16 @@ async function startServer() {
   });
 
   // Get Employee details and punches with date range filters
-  app.get("/api/employees/:id", async (req, res) => {
+  app.get("/api/employees/:id", authenticateToken, async (req: AuthenticatedRequest, res) => {
     const employeeId = parseInt(req.params.id, 10);
     const { startDate, endDate, dateType } = req.query;
 
     if (isNaN(employeeId)) {
       return res.status(400).json({ error: "ID de funcionário inválido." });
+    }
+
+    if (req.user?.role === "colaborador" && req.user.employeeId !== employeeId) {
+      return res.status(403).json({ error: "Você não tem permissão para visualizar o espelho de ponto deste funcionário." });
     }
 
     try {
@@ -314,12 +626,16 @@ async function startServer() {
   });
 
   // Insert a Manual Punch (Portaria 671/2021 permits manually log, but requires a rigorous justification)
-  app.post("/api/employees/:id/punches", async (req, res) => {
+  app.post("/api/employees/:id/punches", authenticateToken, async (req: AuthenticatedRequest, res) => {
     const employeeId = parseInt(req.params.id, 10);
     const { punchTime, justification } = req.body;
 
     if (isNaN(employeeId)) {
       return res.status(400).json({ error: "ID de funcionário inválido." });
+    }
+
+    if (req.user?.role !== "adm_master" && req.user?.role !== "adm_normal") {
+      return res.status(403).json({ error: "Apenas administradores podem registrar marcações manuais." });
     }
 
     if (!punchTime) {
@@ -350,6 +666,7 @@ async function startServer() {
           punchTime: parsedPunchTime,
           source_type: "manual",
           justification: justification.trim(),
+          location: employee.location || "Prefeitura",
         },
       });
 
@@ -360,7 +677,7 @@ async function startServer() {
           entity: "TimePunch",
           entityId: newPunch.id,
           description: `Marcação manual adicionada para ${employee.name} em ${parsedPunchTime.toLocaleString("pt-BR")}. Justificativa: "${justification.trim()}"`,
-          user: "Administrador",
+          user: req.user.name,
         },
       });
 
@@ -374,12 +691,16 @@ async function startServer() {
   // LEGAL NOTE: Original punches imported from clock (AFD Tipo 3) are IMMUTABLE.
   // However, we can log a justification/comment associated with them (e.g. forgot to check out, system failure, etc.)
   // without altering the original record value itself.
-  app.post("/api/punches/:id/justify", async (req, res) => {
+  app.post("/api/punches/:id/justify", authenticateToken, async (req: AuthenticatedRequest, res) => {
     const punchId = parseInt(req.params.id, 10);
     const { justification } = req.body;
 
     if (isNaN(punchId)) {
       return res.status(400).json({ error: "ID de marcação inválido." });
+    }
+
+    if (req.user?.role !== "adm_master" && req.user?.role !== "adm_normal") {
+      return res.status(403).json({ error: "Apenas administradores podem registrar justificativas." });
     }
 
     if (!justification || justification.trim().length < 5) {
@@ -414,7 +735,7 @@ async function startServer() {
           entity: "TimePunch",
           entityId: punchId,
           description: `Justificativa registrada para a marcação de ${punch.employee.name} do dia ${punch.punchTime.toLocaleString("pt-BR")} (${punch.source_type}). Justificativa: "${justification.trim()}"`,
-          user: "Administrador",
+          user: req.user.name,
         },
       });
 
@@ -425,7 +746,10 @@ async function startServer() {
   });
 
   // Get audit logs
-  app.get("/api/audits", async (req, res) => {
+  app.get("/api/audits", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== "adm_master" && req.user?.role !== "adm_normal") {
+      return res.status(403).json({ error: "Acesso não autorizado." });
+    }
     try {
       const audits = await prisma.auditLog.findMany({
         orderBy: { timestamp: "desc" },
@@ -438,7 +762,10 @@ async function startServer() {
   });
 
   // Delete an employee (useful for reset/debugging)
-  app.delete("/api/employees/:id", async (req, res) => {
+  app.delete("/api/employees/:id", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== "adm_master") {
+      return res.status(403).json({ error: "Apenas Administradores Master podem excluir funcionários." });
+    }
     const id = parseInt(req.params.id, 10);
     if (isNaN(id)) return res.status(400).json({ error: "ID inválido." });
 
@@ -452,7 +779,7 @@ async function startServer() {
           entity: "Employee",
           entityId: id,
           description: `Funcionário excluído: ${emp.name} (CPF: ${emp.cpf || "N/A"}). Todas as suas batidas foram apagadas em cascata.`,
-          user: "Administrador",
+          user: req.user.name,
         },
       });
       res.json({ success: true });
@@ -462,19 +789,36 @@ async function startServer() {
   });
 
   // Reset Database option (extremely handy for testing parsers!)
-  app.post("/api/reset", async (req, res) => {
+  app.post("/api/reset", authenticateToken, async (req: AuthenticatedRequest, res) => {
+    if (req.user?.role !== "adm_master") {
+      return res.status(403).json({ error: "Apenas Administradores Master podem limpar o banco de dados." });
+    }
     try {
       await prisma.timePunch.deleteMany({});
       await prisma.employee.deleteMany({});
       await prisma.company.deleteMany({});
+      await prisma.user.deleteMany({});
       await prisma.auditLog.deleteMany({});
+
+      // Seed default user again
+      const adminEmail = process.env.INITIAL_ADMIN_EMAIL || "admin@tipmp.com.br";
+      const adminPass = process.env.INITIAL_ADMIN_PASSWORD || "admin123";
+      const hashed = crypto.createHash("sha256").update(adminPass).digest("hex");
+      await prisma.user.create({
+        data: {
+          name: "Administrador Master",
+          email: adminEmail,
+          password: hashed,
+          role: "adm_master",
+        }
+      });
 
       await prisma.auditLog.create({
         data: {
           action: "RESET_DATABASE",
           entity: "System",
           description: "Banco de dados limpo para reimportação de testes.",
-          user: "Administrador",
+          user: req.user.name,
         },
       });
 

@@ -10,6 +10,7 @@ interface EmployeeListProps {
   searchTerm: string;
   setSearchTerm: (term: string) => void;
   loading: boolean;
+  currentUser?: { id: number; role: string };
 }
 
 export default function EmployeeList({
@@ -20,6 +21,7 @@ export default function EmployeeList({
   searchTerm,
   setSearchTerm,
   loading,
+  currentUser,
 }: EmployeeListProps) {
   const [localSearch, setLocalSearch] = useState(searchTerm);
 
@@ -128,7 +130,14 @@ export default function EmployeeList({
                   </div>
 
                   <div className="min-w-0">
-                    <h4 className="text-xs font-bold text-slate-700 truncate">{emp.name}</h4>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <h4 className="text-xs font-bold text-slate-700 truncate">{emp.name}</h4>
+                      {emp.location && (
+                        <span className="bg-slate-100 text-slate-500 font-extrabold px-1.5 py-0.5 rounded text-[8px] uppercase tracking-wide shrink-0">
+                          {emp.location}
+                        </span>
+                      )}
+                    </div>
                     
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1 text-[10px] text-slate-400">
                       {emp.cpf && (
@@ -151,14 +160,16 @@ export default function EmployeeList({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                  <button
-                    onClick={(e) => handleDeleteConfirm(e, emp)}
-                    className="p-1.5 text-slate-300 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors"
-                    title="Excluir funcionário e histórico"
-                    id={`btn-delete-employee-${emp.id}`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {currentUser?.role === "adm_master" && (
+                    <button
+                      onClick={(e) => handleDeleteConfirm(e, emp)}
+                      className="p-1.5 text-slate-300 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors"
+                      title="Excluir funcionário e histórico"
+                      id={`btn-delete-employee-${emp.id}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <ChevronRight
                     className={`w-4 h-4 transition-transform ${
                       isSelected ? "text-indigo-500 translate-x-0.5" : "text-slate-300"

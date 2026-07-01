@@ -5,15 +5,17 @@ import { Employee, TimePunch } from "../types";
 interface EmployeeMirrorProps {
   employeeId: number;
   onRefreshStats: () => void;
+  token: string;
+  currentUser: { id: number; role: string };
 }
 
-export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeMirrorProps) {
+export default function EmployeeMirror({ employeeId, onRefreshStats, token, currentUser }: EmployeeMirrorProps) {
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [punches, setPunches] = useState<TimePunch[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Period filters - defaulting to current year's range or full view
+  // Period filters - defaulting to current month's range automatically (Request 2)
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [dateType, setDateType] = useState<"punch" | "import">("punch");
@@ -45,7 +47,9 @@ export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeM
       const queryString = params.toString();
       if (queryString) url += `?${queryString}`;
 
-      const res = await fetch(url);
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
       const data = await res.json();
 
       if (!res.ok) {
@@ -61,8 +65,22 @@ export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeM
     }
   };
 
+  // Prefill dates with current month (Request 2)
   useEffect(() => {
-    fetchMirrorData();
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const lastDay = new Date(y, m + 1, 0);
+
+    const pad = (n: number) => String(n).padStart(2, "0");
+    setStartDate(`${y}-${pad(m + 1)}-01`);
+    setEndDate(`${y}-${pad(m + 1)}-${pad(lastDay.getDate())}`);
+  }, [employeeId]);
+
+  useEffect(() => {
+    if (startDate && endDate) {
+      fetchMirrorData();
+    }
     setShowAddManual(false);
     setJustifyingPunch(null);
   }, [employeeId, startDate, endDate, dateType]);
@@ -88,7 +106,10 @@ export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeM
       
       const response = await fetch(`/api/employees/${employeeId}/punches`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { 
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`
+        },
         body: JSON.stringify({
           punchTime: punchTimeISO,
           justification: manualJustification,
@@ -129,7 +150,10 @@ export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeM
     try {
       const response = await fetch(`/api/punches/${justifyingPunch.id}/justify`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { 
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`
+        },
         body: JSON.stringify({
           justification: justificationText,
         }),
@@ -230,20 +254,24 @@ export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeM
               <span>Matrícula: <strong className="text-white">{employee.registrationNumber || "N/A"}</strong></span>
               {employee.cpf && <span>CPF: <strong className="text-white font-mono">{employee.cpf}</strong></span>}
               {employee.pis && <span>PIS: <strong className="text-white font-mono">{employee.pis}</strong></span>}
+              {employee.location && <span>Local: <strong className="text-indigo-200">{employee.location}</strong></span>}
+              {employee.import_standard && <span>Formato CPF: <strong className="text-indigo-200 font-bold uppercase">{employee.import_standard}</strong></span>}
             </div>
           </div>
 
-          <button
-            onClick={() => {
-              setShowAddManual(!showAddManual);
-              setJustifyingPunch(null);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-500 hover:bg-indigo-600 font-bold text-xs rounded-lg shadow transition-colors cursor-pointer text-white self-start md:self-auto"
-            id="btn-add-manual-punch"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Lançar Batida Manual
-          </button>
+          {currentUser.role !== "colaborador" && (
+            <button
+              onClick={() => {
+                setShowAddManual(!showAddManual);
+                setJustifyingPunch(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-500 hover:bg-indigo-600 font-bold text-xs rounded-lg shadow transition-colors cursor-pointer text-white self-start md:self-auto"
+              id="btn-add-manual-punch"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Lançar Batida Manual
+            </button>
+          )}
         </div>
       </div>
 
@@ -523,13 +551,19 @@ export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeM
                       return (
                         <div
                           key={punch.id}
-                          onClick={() => startJustifying(punch)}
-                          className={`group relative flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-all ${
+                          onClick={() => {
+                            if (currentUser.role !== "colaborador") {
+                              startJustifying(punch);
+                            }
+                          }}
+                          className={`group relative flex items-center gap-2 p-2 rounded-lg border text-xs transition-all ${
+                            currentUser.role !== "colaborador" ? "cursor-pointer" : "cursor-default"
+                          } ${
                             isOriginal
                               ? "bg-emerald-50/40 hover:bg-emerald-50 border-emerald-100/80 hover:border-emerald-200"
                               : "bg-amber-50/40 hover:bg-amber-50 border-amber-100/80 hover:border-amber-200"
                           }`}
-                          title="Clique para motivar/justificar esta marcação"
+                          title={currentUser.role !== "colaborador" ? "Clique para motivar/justificar esta marcação" : undefined}
                           id={`punch-bubble-${punch.id}`}
                         >
                           {/* Circle status indicator */}
@@ -548,9 +582,11 @@ export default function EmployeeMirror({ employeeId, onRefreshStats }: EmployeeM
                           </div>
 
                           {/* Edit justification button icon */}
-                          <div className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-slate-600 rounded bg-white border border-slate-100 shadow-sm opacity-0 group-hover:opacity-100 transition-opacity">
-                            <Edit3 className="w-3 h-3" />
-                          </div>
+                          {currentUser.role !== "colaborador" && (
+                            <div className="w-5 h-5 flex items-center justify-center text-slate-400 hover:text-slate-600 rounded bg-white border border-slate-100 shadow-sm opacity-0 group-hover:opacity-100 transition-opacity">
+                              <Edit3 className="w-3 h-3" />
+                            </div>
+                          )}
 
                           {/* Justification snippet indicator */}
                           {punch.justification && (

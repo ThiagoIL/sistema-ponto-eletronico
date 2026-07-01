@@ -107,6 +107,36 @@ export default function DashboardStats({ stats, onResetDatabase, loading }: Dash
         </div>
       </div>
 
+      {/* Workplace Location Breakdown (Request 6) */}
+      {stats.locationBreakdown && stats.locationBreakdown.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-100 shadow-sm p-5" id="stats-location-breakdown">
+          <h3 className="text-sm font-semibold text-slate-700 flex items-center gap-2 mb-3.5">
+            <Building2 className="w-4.5 h-4.5 text-indigo-500" />
+            Distribuição por Local de Trabalho / Órgão
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {stats.locationBreakdown.map((loc: any) => (
+              <div key={loc.location} className="bg-slate-50/50 border border-slate-100 p-3.5 rounded-xl flex flex-col justify-between hover:bg-slate-50 hover:border-slate-200 transition-all">
+                <div>
+                  <div className="font-extrabold text-slate-800 truncate text-xs">{loc.location}</div>
+                  <div className="text-[9px] text-slate-400 font-extrabold font-mono mt-0.5 uppercase tracking-wide">Órgão Ativo</div>
+                </div>
+                <div className="flex justify-between items-end mt-4">
+                  <div>
+                    <span className="text-slate-400 text-[9px] block font-extrabold uppercase">Funcionários</span>
+                    <span className="text-xs font-extrabold text-slate-700">{loc.employeesCount}</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-slate-400 text-[9px] block font-extrabold uppercase">Batidas</span>
+                    <span className="text-xs font-extrabold text-slate-700">{loc.punchesCount}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Live Audit Stream Card */}
       <div className="bg-white rounded-xl border border-slate-100 shadow-sm p-5">
         <div className="flex items-center justify-between mb-3.5">

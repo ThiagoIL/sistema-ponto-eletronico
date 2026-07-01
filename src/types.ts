@@ -11,6 +11,8 @@ export interface Employee {
   cpf?: string | null;
   pis?: string | null;
   registrationNumber?: string | null;
+  import_standard?: "novo" | "antigo" | null; // "novo" (Portaria 671/2021 CPF) vs "antigo" (Portaria 1510/2009 PIS)
+  location?: string | null; // e.g. UBS, Pronto Atendimento, CRAS, Prefeitura
   createdAt: string;
   updatedAt: string;
   _count?: {
@@ -25,6 +27,16 @@ export interface TimePunch {
   source_type: "original" | "manual";
   afdLineNumber?: number | null;
   justification?: string | null;
+  location?: string | null; // Sector/unit where imported
+  createdAt: string;
+}
+
+export interface User {
+  id: number;
+  name: string;
+  email: string;
+  role: "adm_master" | "adm_normal" | "colaborador";
+  employeeId?: number | null;
   createdAt: string;
 }
 
@@ -45,4 +57,6 @@ export interface SystemStats {
   manualPunches: number;
   totalCompanies: number;
   latestAudits: AuditLog[];
+  locationBreakdown?: { location: string; employeesCount: number; punchesCount: number }[];
 }
+

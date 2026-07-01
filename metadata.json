@@ -1,6 +1,8 @@
 {
-  "name": "Ponto Eletrônico AFD",
+  "name": "Ponto Eletrônico AFD - 2",
   "description": "Visualizador e parser de arquivos de Ponto Eletrônico (AFD - Portarias 1510/2009 e 671/2021 MTE) com espelho de ponto, cadastro de funcionários e auditoria de alterações utilizando Prisma.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
